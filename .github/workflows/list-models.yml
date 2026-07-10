@@ -1,0 +1,75 @@
+name: List Cursor Models
+
+on:
+  workflow_dispatch:
+
+jobs:
+  list-models:
+    runs-on: ubuntu-latest
+    steps:
+      - name: API キー検証
+        env:
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${CURSOR_API_KEY:-}" ]; then
+            echo "::error::CURSOR_API_KEY シークレットが設定されていません。GitHub リポジトリの Settings → Secrets → Actions で登録してください。"
+            exit 1
+          fi
+
+          HTTP_CODE=$(curl -sS -o /tmp/me_response.json -w "%{http_code}" \
+            -u "${CURSOR_API_KEY}:" \
+            "https://api.cursor.com/v1/me")
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "::error::API キーの検証に失敗しました（HTTP ${HTTP_CODE}）。キーが正しいか、Cursor の有料プランが有効か確認してください。"
+            echo "レスポンス:"
+            cat /tmp/me_response.json
+            exit 1
+          fi
+
+          echo "API キーの検証に成功しました。"
+
+      - name: モデル一覧取得
+        env:
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+        run: |
+          set -euo pipefail
+
+          HTTP_CODE=$(curl -sS -o /tmp/models_response.json -w "%{http_code}" \
+            -u "${CURSOR_API_KEY}:" \
+            "https://api.cursor.com/v1/models")
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "::error::モデル一覧の取得に失敗しました（HTTP ${HTTP_CODE}）。"
+            echo "レスポンス:"
+            cat /tmp/models_response.json
+            exit 1
+          fi
+
+          if ! jq -e '.items | type == "array"' /tmp/models_response.json > /dev/null; then
+            echo "::error::レスポンスに items 配列が含まれていません。"
+            cat /tmp/models_response.json
+            exit 1
+          fi
+
+      - name: Job Summary 出力
+        run: |
+          set -euo pipefail
+
+          {
+            echo "## 利用可能な Cursor モデル一覧"
+            echo ""
+            echo "| ID | 表示名 | 説明 |"
+            echo "| --- | --- | --- |"
+
+            jq -r '.items[] | [
+              (.id // empty),
+              (.displayName // empty),
+              (.description // empty | gsub("\n"; " "))
+            ] | "| \(.[0]) | \(.[1]) | \(.[2]) |"' /tmp/models_response.json
+
+            echo ""
+            echo "モデル ID は **Launch Cursor Cloud Agent** ワークフローの \`model_id\` 入力に使用できます。"
+          } >> "$GITHUB_STEP_SUMMARY"

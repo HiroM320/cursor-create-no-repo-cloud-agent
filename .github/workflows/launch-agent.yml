@@ -1,0 +1,145 @@
+name: Launch Cursor Cloud Agent
+
+on:
+  workflow_dispatch:
+    inputs:
+      prompt:
+        description: エージェントへの指示
+        required: true
+        type: string
+      model_id:
+        description: モデル ID（空欄なら Cursor のデフォルトを使用）
+        required: false
+        type: string
+        default: ""
+      agent_name:
+        description: エージェント名（空欄なら Chat YYYY-MM-DD_HH:MM を自動生成）
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  launch:
+    runs-on: ubuntu-latest
+    steps:
+      - name: API キー検証
+        env:
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${CURSOR_API_KEY:-}" ]; then
+            echo "::error::CURSOR_API_KEY シークレットが設定されていません。GitHub リポジトリの Settings → Secrets → Actions で登録してください。"
+            exit 1
+          fi
+
+          HTTP_CODE=$(curl -sS -o /tmp/me_response.json -w "%{http_code}" \
+            -u "${CURSOR_API_KEY}:" \
+            "https://api.cursor.com/v1/me")
+
+          if [ "$HTTP_CODE" != "200" ]; then
+            echo "::error::API キーの検証に失敗しました（HTTP ${HTTP_CODE}）。キーが正しいか、Cursor の有料プランが有効か確認してください。"
+            echo "レスポンス:"
+            cat /tmp/me_response.json
+            exit 1
+          fi
+
+          echo "API キーの検証に成功しました。"
+
+      - name: リクエストボディ構築
+        id: build-body
+        env:
+          PROMPT: ${{ github.event.inputs.prompt }}
+          MODEL_ID: ${{ github.event.inputs.model_id }}
+          AGENT_NAME: ${{ github.event.inputs.agent_name }}
+        run: |
+          set -euo pipefail
+
+          # エージェント名が空欄の場合は自動生成
+          if [ -z "${AGENT_NAME:-}" ]; then
+            AGENT_NAME="Chat $(date -u +'%Y-%m-%d_%H:%M')"
+          fi
+
+          # jq で JSON を動的に組み立てる（repos と env は含めない = no-repo agent）
+          jq -n \
+            --arg prompt "$PROMPT" \
+            --arg model_id "$MODEL_ID" \
+            --arg name "$AGENT_NAME" \
+            '{
+              prompt: { text: $prompt },
+              name: $name
+            }
+            | if ($model_id | length) > 0 then . + { model: { id: $model_id } } else . end' \
+            > /tmp/request_body.json
+
+          echo "agent_name=$AGENT_NAME" >> "$GITHUB_OUTPUT"
+
+          if [ -n "${MODEL_ID:-}" ]; then
+            echo "model_display=${MODEL_ID}" >> "$GITHUB_OUTPUT"
+          else
+            echo "model_display=（Cursor デフォルト）" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: エージェント起動
+        id: launch
+        env:
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+        run: |
+          set -euo pipefail
+
+          HTTP_CODE=$(curl -sS -o /tmp/agent_response.json -w "%{http_code}" \
+            -X POST \
+            -u "${CURSOR_API_KEY}:" \
+            -H "Content-Type: application/json" \
+            -d @/tmp/request_body.json \
+            "https://api.cursor.com/v1/agents")
+
+          if [ "$HTTP_CODE" != "200" ] && [ "$HTTP_CODE" != "201" ]; then
+            echo "::error::エージェントの起動に失敗しました（HTTP ${HTTP_CODE}）。"
+            echo "リクエストボディ:"
+            jq . /tmp/request_body.json
+            echo "レスポンス:"
+            cat /tmp/agent_response.json
+            exit 1
+          fi
+
+          AGENT_ID=$(jq -r '.agent.id // empty' /tmp/agent_response.json)
+          AGENT_URL=$(jq -r '.agent.url // empty' /tmp/agent_response.json)
+          RUN_ID=$(jq -r '.run.id // empty' /tmp/agent_response.json)
+
+          if [ -z "$AGENT_ID" ] || [ -z "$AGENT_URL" ] || [ -z "$RUN_ID" ]; then
+            echo "::error::レスポンスから agent.id, agent.url, run.id のいずれかを取得できませんでした。"
+            echo "レスポンス:"
+            cat /tmp/agent_response.json
+            exit 1
+          fi
+
+          echo "agent_id=$AGENT_ID" >> "$GITHUB_OUTPUT"
+          echo "agent_url=$AGENT_URL" >> "$GITHUB_OUTPUT"
+          echo "run_id=$RUN_ID" >> "$GITHUB_OUTPUT"
+
+      - name: Job Summary 出力
+        env:
+          AGENT_ID: ${{ steps.launch.outputs.agent_id }}
+          RUN_ID: ${{ steps.launch.outputs.run_id }}
+          AGENT_URL: ${{ steps.launch.outputs.agent_url }}
+          PROMPT: ${{ github.event.inputs.prompt }}
+          MODEL_DISPLAY: ${{ steps.build-body.outputs.model_display }}
+          AGENT_NAME: ${{ steps.build-body.outputs.agent_name }}
+        run: |
+          set -euo pipefail
+
+          {
+            echo "## Cursor Cloud Agent 起動結果"
+            echo ""
+            echo "| 項目 | 値 |"
+            echo "| --- | --- |"
+            echo "| Agent ID | \`${AGENT_ID}\` |"
+            echo "| Run ID | \`${RUN_ID}\` |"
+            echo "| URL | [${AGENT_URL}](${AGENT_URL}) |"
+            echo "| エージェント名 | ${AGENT_NAME} |"
+            echo "| プロンプト | ${PROMPT} |"
+            echo "| モデル | ${MODEL_DISPLAY} |"
+            echo ""
+            echo "👉 [ダッシュボードで会話を続ける](${AGENT_URL})"
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,23 @@
+# 環境変数
+.env
+.env.local
+.env.*.local
+
+# OS
+.DS_Store
+Thumbs.db
+
+# エディタ
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# ログ
+*.log
+npm-debug.log*
+
+# 一時ファイル
+tmp/
+*.tmp
